@@ -7,7 +7,7 @@
 [![Circuit Breaker](https://img.shields.io/badge/Guardrail-Deterministic%20L4-crimson)]()
 
 > **The enterprise policy execution engine that halts autonomous AI execution before legal liability occurs.**  
-> Pair with [`legal-risk-engine-boilerplate`](https://github.com/sissyjo23/legal-risk-engine) for turnkey, air-gapped legal AI governance.
+> Pair with [`legal-risk-engine`](https://github.com/sissyjo23/legal-risk-engine) for turnkey, air-gapped legal AI governance.
 
 📊 **[Formal Enterprise Benchmark & Case Study Record (ENV-BENCH-2026-CS01)](docs/ENV-BENCH-2026-CS01.md)**
 
