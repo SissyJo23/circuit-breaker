@@ -1,4 +1,4 @@
-Cloud Build and Compile
+name: Cloud Build and Compile
 
 on:
   push:
@@ -32,7 +32,7 @@ jobs:
       - name: Upload Production Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: envictica-production-dist
+          name: production-dist
           path: |
             artifacts/api-server/dist
             artifacts/clause-risk-interceptor/dist
