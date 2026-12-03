@@ -108,3 +108,7 @@ pnpm run typecheck
 📄 License & Commercial Support
 Core Engine: Distributed under the Apache 2.0 License.
 Enterprise SLA & On-Premises Air-Gap Deployments: Contact enterprise@envictica.com or visit api.envictica.com.
+
+## Security & Verification Reports
+- [Web Security Baseline Report (envictica.com)](docs/security/web-security-report.html) — 60 PASS / 0 FAIL
+- [API Security Baseline Report (api.envictica.com)](docs/security/api-security-report.html) — 58 PASS / 0 FAIL
