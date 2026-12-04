@@ -1,10 +1,10 @@
 # Envictica Circuit Breaker: Deterministic Fiduciary Guardrail & Policy Gate
 
-[![License: Apache 2.0](https://shields.io)](https://opensource.org/licenses/Apache-2.0)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue?logo=typescript)](https://www.typescriptlang.org/)
-[![Runtime Overhead](https://shields.io)](docs/specs/stress-test-spec.md)
-[![PII Egress](https://shields.io)](https://envictica.com)
-[![Circuit Breaker](https://shields.io)](https://envictica.com)
+[![Runtime Overhead](https://img.shields.io/badge/Latency_Overhead-sub--3.2ms-brightgreen)](docs/specs/stress-test-spec.md)
+[![PII Egress](https://img.shields.io/badge/Air--Gap-Zero_PII_Egress-success)](https://envictica.com)
+[![Circuit Breaker](https://img.shields.io/badge/Guardrail-Deterministic_L4-crimson)](https://envictica.com)
 
 > **The enterprise policy execution engine that halts autonomous AI execution before legal liability occurs.**  
 > Pair with [`legal-risk-engine`](https://github.com/sissyjo23/legal-risk-engine) for turnkey, air-gapped legal AI governance.
@@ -93,7 +93,7 @@ Circuit Breaker is the policy orchestration plane of the Envictica Legal Governa
 Component	Repository	Role
 Circuit Breaker	Circuit_Breaker	Enterprise Policy Engine & Guardrail Gate (Monorepo)
 Legal Risk Engine	legal-risk-engine	Open-Core Runtime & Evaluation Engine (Dockerized)
-Control Plane	sissyjo23.github.io	Enterprise Admin Console & Telemetry Dashboard
+Control Plane	envictica.com (/reviews)	L4 Gate Decision Console & Browser-Local Audit Trail
 🧪 Testing & Verification
 Run the formal verification test suites and benchmark latency checks:
 
