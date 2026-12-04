@@ -1,10 +1,10 @@
 # Envictica Circuit Breaker: Deterministic Fiduciary Guardrail & Policy Gate
 
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![License: Apache 2.0](https://shields.io)](https://opensource.org/licenses/Apache-2.0)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue?logo=typescript)](https://www.typescriptlang.org/)
-[![Runtime Overhead](https://img.shields.io/badge/Latency%20Overhead-%3C3.2ms-brightgreen)](docs/specs/stress-test-spec.md)
-[![PII Egress](https://img.shields.io/badge/Air--Gap-Zero%20PII%20Egress-success)]()
-[![Circuit Breaker](https://img.shields.io/badge/Guardrail-Deterministic%20L4-crimson)]()
+[![Runtime Overhead](https://shields.io)](docs/specs/stress-test-spec.md)
+[![PII Egress](https://shields.io)](https://envictica.com)
+[![Circuit Breaker](https://shields.io)](https://envictica.com)
 
 > **The enterprise policy execution engine that halts autonomous AI execution before legal liability occurs.**  
 > Pair with [`legal-risk-engine`](https://github.com/sissyjo23/legal-risk-engine) for turnkey, air-gapped legal AI governance.
