@@ -1,439 +1,1344 @@
-import { useMemo, useState } from 'react';
-import type { ChangeEvent, FormEvent, ReactNode } from 'react';
-import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertTriangle,
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  Activity,
+  ArrowDown,
+  ArrowRight,
   ArrowUpRight,
-  BadgeCheck,
-  BookOpenCheck,
+  Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
-  CircleHelp,
-  ClipboardCheck,
   Clock3,
-  FileText,
-  FileUp,
+  FileCheck2,
   Fingerprint,
-  Info,
+  Gauge,
+  Layers3,
   LockKeyhole,
-  Scale,
-  ScanLine,
+  Shield,
   ShieldAlert,
-  ShieldCheck,
+  X,
 } from 'lucide-react';
+import { useLocation } from 'wouter';
 import {
-  getGetRiskEvaluationSummaryQueryKey,
-  getListRiskEvaluationsQueryKey,
-  useCreateRiskEvaluation,
-  useGetRiskEvaluationSummary,
-  useListRiskEvaluations,
-} from '@workspace/api-client-react';
-import type { ClauseEvaluation, RiskEvaluationSummary } from '@workspace/api-client-react';
-import { Link, Route, Switch, useLocation, Router as WouterRouter } from 'wouter';
-import { ErrorBoundary } from '@/components/error-boundary';
-import { Toaster } from '@/components/ui/toaster';
-import { TooltipProvider } from '@/components/ui/tooltip';
-import NotFound from '@/pages/not-found';
+  assessClause,
+  clausePresets,
+  contractTypes,
+  evaluationProfiles,
+  initialAudit,
+  initialDecisions,
+  type AuditLog,
+  type Decision,
+  type Evaluation,
+  type Rule,
+} from './data';
 
-const queryClient = new QueryClient();
-const THRESHOLD = 80;
+type Role = 'operator-admin' | 'auditor-guest';
+type Tab = 'Queue' | 'Metrics' | 'Matrix';
+type QueueFilter = 'mine' | 'all';
+type EvaluationProfile = (typeof evaluationProfiles)[number];
 
-function formatDate(value?: string | null, includeTime = true) {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat('en', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    ...(includeTime ? { hour: '2-digit', minute: '2-digit' } : {}),
-  }).format(date);
-}
+const decisionStorageKey = 'envictica-decisions-v2';
+const auditStorageKey = 'envictica-audit-v2';
 
-function shortId(value: string) {
-  return value.length > 18 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value;
-}
-
-function errorMessage(error: unknown, fallback: string) {
-  return error instanceof Error && error.message ? error.message : fallback;
-}
-
-function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
-  return (
-    <div className="error-banner" data-testid="status-error">
-      <AlertTriangle size={16} />
-      <span>{message} {onRetry ? <button className="retry-button" onClick={onRetry} data-testid="button-retry">Retry</button> : null}</span>
-    </div>
-  );
-}
-
-function SummaryStrip({ summary, isLoading, error, onRetry }: { summary?: RiskEvaluationSummary; isLoading: boolean; error?: unknown; onRetry: () => void }) {
-  if (error) {
-    return <ErrorState message={errorMessage(error, 'Summary data could not be loaded.')} onRetry={onRetry} />;
+function readStoredArray<T>(key: string, fallback: T[]): T[] {
+  try {
+    const value = localStorage.getItem(key);
+    if (!value) return fallback;
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? (parsed as T[]) : fallback;
+  } catch {
+    return fallback;
   }
-  const cells = [
-    { label: 'Clauses screened', value: summary?.total ?? 0, tone: '' },
-    { label: 'Intercepted', value: summary?.intercepted ?? 0, tone: 'coral' },
-    { label: 'Allowed', value: summary?.allowed ?? 0, tone: 'mint' },
-    { label: 'Average risk score', value: summary ? summary.averageRiskScore.toFixed(1) : '—', tone: 'accent' },
-  ];
-  return (
-    <section className="summary-strip" aria-label="Screening summary" data-testid="summary-strip">
-      {cells.map((cell) => (
-        <div className="summary-cell" key={cell.label}>
-          <span className="summary-label">{cell.label}</span>
-          {isLoading ? <div className="summary-loading" data-testid={`skeleton-summary-${cell.label}`} /> : <span className={`summary-value ${cell.tone}`} data-testid={`text-summary-${cell.label}`}>{cell.value}</span>}
-        </div>
-      ))}
-    </section>
-  );
 }
 
-function DecisionPill({ decision }: { decision: ClauseEvaluation['decision'] }) {
-  const intercept = decision === 'INTERCEPT';
-  return (
-    <span className={`decision-pill ${intercept ? 'decision-intercept' : 'decision-allow'}`} data-testid={`status-decision-${decision.toLowerCase()}`}>
-      {intercept ? <ShieldAlert size={13} /> : <ShieldCheck size={13} />}
-      {decision}
-    </span>
-  );
+function persist(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // The current session remains usable if browser storage is unavailable.
+  }
 }
 
-function DecisionCard({ evaluation }: { evaluation?: ClauseEvaluation }) {
-  if (!evaluation) {
-    return (
-      <section className="panel decision-panel" data-testid="card-current-decision">
-        <div className="panel-header">
-          <div className="panel-title"><ClipboardCheck size={17} /> Current decision</div>
-          <span className="micro-copy">Awaiting input</span>
-        </div>
-        <div className="decision-empty">
-          <div className="empty-mark"><ScanLine size={24} /></div>
-          <div className="empty-title" data-testid="text-empty-decision">No clause screened yet</div>
-          <div className="empty-copy">Paste a clause or upload a text file. The decision and its rationale will appear here.</div>
-        </div>
-      </section>
+async function fingerprint(value: string): Promise<string> {
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(value),
     );
+    return Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('');
   }
-  const score = Math.max(0, Math.min(100, Number(evaluation.riskScore) || 0));
-  const intercept = evaluation.decision === 'INTERCEPT';
-  return (
-    <section className="panel decision-panel" data-testid="card-current-decision">
-      <div className="panel-header">
-        <div className="panel-title"><ClipboardCheck size={17} /> Current decision</div>
-        <span className="micro-copy" data-testid="text-result-timestamp">{formatDate(evaluation.createdAt)}</span>
-      </div>
-      <div className="decision-content">
-        <div className="decision-topline">
-          <div>
-            <div className="decision-label">Screening record</div>
-            <div className="decision-name" title={evaluation.sourceName ?? 'Pasted clause'} data-testid="text-result-source">{evaluation.sourceName || 'Pasted clause'}</div>
-          </div>
-          <DecisionPill decision={evaluation.decision} />
-        </div>
-        <div className="score-row">
-          <div className="score-ring" style={{ ['--score' as string]: `${score}%` }} data-testid="visual-risk-score">
-            <div className="score-ring-inner">
-              <span className="score-number" data-testid="text-risk-score">{score}</span>
-              <span className="score-denom">/ 100</span>
-            </div>
-          </div>
-          <div className="score-context">
-            <div className="risk-level" data-testid="text-risk-level">{evaluation.riskLevel} risk</div>
-            <div className="threshold-copy">
-              {intercept ? <>Score <strong>{score}</strong> meets the fixed threshold of <strong>{THRESHOLD}</strong>. Review is required.</> : <>Score <strong>{score}</strong> is below the fixed threshold of <strong>{THRESHOLD}</strong>. This is an AI screening result, not a legal-safety determination.</>}
-            </div>
-          </div>
-        </div>
-        <div className="decision-section">
-          <div className="section-label">Rationale</div>
-          <p className="rationale" data-testid="text-rationale">{evaluation.rationale}</p>
-        </div>
-        <div className="decision-section">
-          <div className="section-label">Findings</div>
-          {evaluation.findings.length ? (
-            <div className="finding-list" data-testid="list-findings">
-              {evaluation.findings.map((finding, index) => <div className="finding-item" key={`${finding}-${index}`} data-testid={`text-finding-${index}`}><CheckCircle2 size={14} /> <span>{finding}</span></div>)}
-            </div>
-          ) : <p className="micro-copy" data-testid="text-no-findings">No discrete findings were returned.</p>}
-        </div>
-        <div className="metadata-grid" data-testid="grid-analysis-metadata">
-          <div className="metadata-item"><span className="metadata-key">Provider</span><span className="metadata-value" title={evaluation.provider}>{evaluation.provider}</span></div>
-          <div className="metadata-item"><span className="metadata-key">Model</span><span className="metadata-value" title={evaluation.model}>{evaluation.model}</span></div>
-          <div className="metadata-item"><span className="metadata-key">Analysis version</span><span className="metadata-value">{evaluation.analysisVersion}</span></div>
-          <div className="metadata-item"><span className="metadata-key">Audit ID</span><span className="metadata-value">{shortId(evaluation.audit.auditId)}</span></div>
-        </div>
-        <div className="audit-preview" data-testid="card-result-audit">
-          <div className="audit-preview-top"><span><Fingerprint size={12} style={{ verticalAlign: 'text-bottom' }} /> Audit event</span><span>{evaluation.audit.eventType}</span></div>
-          <div className="audit-preview-id">{evaluation.audit.actor} · recorded {formatDate(evaluation.audit.recordedAt)}</div>
-          <Link href="/audit" className="audit-preview-link" data-testid="link-open-audit">Open audit history <ArrowUpRight size={13} /></Link>
-        </div>
-      </div>
-    </section>
-  );
-}
 
-function Composer({ onCreated }: { onCreated: (evaluation: ClauseEvaluation) => void }) {
-  const [clauseText, setClauseText] = useState('');
-  const [sourceName, setSourceName] = useState('');
-  const [fileError, setFileError] = useState('');
-  const createEvaluation = useCreateRiskEvaluation();
-  const queryClientForComposer = useQueryClient();
-  const characterCount = clauseText.length;
-
-  const handleFile = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    setFileError('');
-    setSourceName(file.name);
-    const reader = new FileReader();
-    reader.onload = () => setClauseText(String(reader.result ?? ''));
-    reader.onerror = () => setFileError('The text file could not be read. Try another file.');
-    reader.readAsText(file);
-    event.target.value = '';
-  };
-
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (clauseText.trim().length < 10) {
-      setFileError('Enter at least 10 characters before screening.');
-      return;
-    }
-    setFileError('');
-    createEvaluation.mutate(
-      { data: { clauseText: clauseText.trim(), sourceName: sourceName.trim() || undefined } },
-      {
-        onSuccess: (evaluation) => {
-          onCreated(evaluation);
-          void queryClientForComposer.invalidateQueries({ queryKey: getListRiskEvaluationsQueryKey({ limit: 50 }) });
-          void queryClientForComposer.invalidateQueries({ queryKey: getGetRiskEvaluationSummaryQueryKey() });
-        },
-      },
-    );
-  };
-
-  return (
-    <section className="panel" data-testid="card-clause-composer">
-      <div className="panel-header">
-        <div className="panel-title"><BookOpenCheck size={17} /> Submit a clause</div>
-        <span className="micro-copy">Plain text only</span>
-      </div>
-      <form className="panel-body" onSubmit={handleSubmit}>
-        <div className="field-group">
-          <label className="field-label" htmlFor="source-name">Source <span>Optional context for the record</span></label>
-          <input id="source-name" className="text-input" value={sourceName} onChange={(event) => setSourceName(event.target.value)} placeholder="e.g. Vendor MSA · Section 8.2" data-testid="input-source-name" />
-        </div>
-        <div className="field-group">
-          <label className="field-label" htmlFor="clause-text">Clause text <span>{characterCount.toLocaleString()} / 50,000</span></label>
-          <textarea id="clause-text" className="text-area" value={clauseText} onChange={(event) => setClauseText(event.target.value)} placeholder="Paste the clause exactly as it appears in the agreement…" maxLength={50000} data-testid="input-clause-text" />
-        </div>
-        <div className="composer-footer">
-          <div className="button-row">
-            <label className="button button-quiet upload-button" data-testid="button-upload-clause">
-              <FileUp size={15} /> Upload .txt
-              <input type="file" accept=".txt,text/plain" onChange={handleFile} data-testid="input-clause-file" />
-            </label>
-            <button type="button" className="button button-quiet" onClick={() => { setClauseText(''); setSourceName(''); setFileError(''); }} disabled={!clauseText && !sourceName} data-testid="button-clear-clause">Clear</button>
-          </div>
-          <button type="submit" className="button button-primary" disabled={createEvaluation.isPending || clauseText.trim().length < 10} data-testid="button-screen-clause">
-            {createEvaluation.isPending ? <><span className="status-dot" /> Screening…</> : <><ScanLine size={15} /> Screen clause</>}
-          </button>
-        </div>
-        {fileError ? <ErrorState message={fileError} /> : null}
-        {createEvaluation.isError ? <ErrorState message={errorMessage(createEvaluation.error, 'The clause could not be screened.')} /> : null}
-        {createEvaluation.isPending ? (
-          <div className="disclaimer" data-testid="status-screening">
-            <Clock3 size={15} /> <span>Analyzing language against the fixed review threshold. Keep this workspace open while the decision is recorded.</span>
-          </div>
-        ) : (
-          <div className="disclaimer"><Info size={15} /> <span>Screening supports legal review triage. An <strong>ALLOW</strong> result does not mean the clause is legally safe or approved.</span></div>
-        )}
-      </form>
-    </section>
-  );
-}
-
-function AnalyzePage() {
-  const [currentEvaluation, setCurrentEvaluation] = useState<ClauseEvaluation>();
-  const summaryQuery = useGetRiskEvaluationSummary();
-  const evaluationsQuery = useListRiskEvaluations({ limit: 50 });
-  const latestEvaluation = currentEvaluation ?? evaluationsQuery.data?.[0];
-  return (
-    <main className="page-frame">
-      <header className="page-intro">
-        <div>
-          <div className="eyebrow">Clause risk screening</div>
-          <h1 className="page-title">A defensible answer,<br />before review begins.</h1>
-          <p className="page-subtitle">Screen one clause at a time against a fixed decision rule. Every result is recorded with its rationale, model, and audit event.</p>
-        </div>
-        <div className="micro-copy" data-testid="text-threshold-summary"><LockKeyhole size={13} style={{ verticalAlign: 'text-bottom' }} /> Fixed control · score ≥ {THRESHOLD} = INTERCEPT</div>
-      </header>
-      <SummaryStrip summary={summaryQuery.data} isLoading={summaryQuery.isLoading} error={summaryQuery.error} onRetry={() => void summaryQuery.refetch()} />
-      <div className="analysis-grid">
-        <Composer onCreated={setCurrentEvaluation} />
-        {evaluationsQuery.isLoading && !latestEvaluation ? (
-          <section className="panel decision-panel" data-testid="skeleton-current-decision">
-            <div className="panel-header"><div className="panel-title"><ClipboardCheck size={17} /> Current decision</div></div>
-            <div className="decision-content"><div className="skeleton-block" style={{ width: '45%' }} /><div className="skeleton-block" style={{ height: 130, marginTop: 25 }} /><div className="skeleton-block" style={{ width: '88%', marginTop: 22 }} /><div className="skeleton-block" style={{ width: '72%', marginTop: 10 }} /></div>
-          </section>
-        ) : evaluationsQuery.error && !latestEvaluation ? (
-          <section className="panel decision-panel" data-testid="card-current-error">
-            <div className="panel-header"><div className="panel-title"><ClipboardCheck size={17} /> Current decision</div></div>
-            <div className="decision-empty"><div className="empty-mark"><AlertTriangle size={23} /></div><div className="empty-title">Decision history unavailable</div><div className="empty-copy">{errorMessage(evaluationsQuery.error, 'The recent decision could not be loaded.')}</div><button className="retry-button" onClick={() => void evaluationsQuery.refetch()} data-testid="button-retry-decisions">Try again</button></div>
-          </section>
-        ) : <DecisionCard evaluation={latestEvaluation} />}
-      </div>
-    </main>
-  );
-}
-
-function AuditDetail({ evaluation }: { evaluation?: ClauseEvaluation }) {
-  if (!evaluation) {
-    return <section className="panel detail-empty" data-testid="empty-audit-selection"><div><div className="empty-mark" style={{ margin: '0 auto 18px' }}><CircleHelp size={24} /></div><div className="empty-title">Select a screening record</div><div className="empty-copy">Choose a decision from the audit list to inspect the clause, rationale, and its recorded metadata.</div></div></section>;
+  let hash = 2166136261;
+  for (const char of value) {
+    hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
   }
+  return `local-${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function Brand({ consoleMark = false }: { consoleMark?: boolean }) {
   return (
-    <section className="panel audit-detail" data-testid="card-audit-detail">
-      <div className="detail-header-block">
-        <div className="decision-topline">
-          <div><div className="eyebrow">Selected record</div><div className="detail-title" data-testid="text-audit-source">{evaluation.sourceName || 'Pasted clause'}</div></div>
-          <DecisionPill decision={evaluation.decision} />
-        </div>
-      </div>
-      <div className="detail-section">
-        <div className="section-label">Clause text</div>
-        <div className="detail-clause" data-testid="text-audit-clause">{evaluation.clauseText}</div>
-      </div>
-      <div className="detail-section">
-        <div className="section-label">Decision rationale</div>
-        <p className="rationale" data-testid="text-audit-rationale">{evaluation.rationale}</p>
-        <div className="metadata-grid" style={{ marginTop: 20 }}>
-          <div className="metadata-item"><span className="metadata-key">Risk score</span><span className="metadata-value" data-testid="text-audit-score">{evaluation.riskScore} / 100</span></div>
-          <div className="metadata-item"><span className="metadata-key">Risk level</span><span className="metadata-value">{evaluation.riskLevel}</span></div>
-          <div className="metadata-item"><span className="metadata-key">Decision rule</span><span className="metadata-value">≥ {evaluation.audit.threshold} = INTERCEPT</span></div>
-          <div className="metadata-item"><span className="metadata-key">Evaluated</span><span className="metadata-value">{formatDate(evaluation.createdAt)}</span></div>
-        </div>
-      </div>
-      <div className="detail-section">
-        <div className="section-label">Audit metadata</div>
-        <div className="detail-audit-table" data-testid="grid-audit-metadata">
-          <div className="metadata-item"><span className="metadata-key">Audit ID</span><span className="metadata-value">{evaluation.audit.auditId}</span></div>
-          <div className="metadata-item"><span className="metadata-key">Event type</span><span className="metadata-value">{evaluation.audit.eventType}</span></div>
-          <div className="metadata-item"><span className="metadata-key">Actor</span><span className="metadata-value">{evaluation.audit.actor}</span></div>
-          <div className="metadata-item"><span className="metadata-key">Recorded at</span><span className="metadata-value">{formatDate(evaluation.audit.recordedAt)}</span></div>
-          <div className="metadata-item"><span className="metadata-key">Provider</span><span className="metadata-value">{evaluation.provider}</span></div>
-          <div className="metadata-item"><span className="metadata-key">Model</span><span className="metadata-value">{evaluation.model}</span></div>
-          <div className="metadata-item"><span className="metadata-key">Analysis version</span><span className="metadata-value">{evaluation.analysisVersion}</span></div>
-        </div>
-      </div>
-    </section>
+    <a
+      href="/"
+      className="brand"
+      aria-label="Envictica home"
+      data-testid="link-home"
+    >
+      <span className={`brandmark ${consoleMark ? 'shield-mark' : 'cube-mark'}`}>
+        {consoleMark && <Shield size={15} aria-hidden="true" />}
+      </span>
+      <span>ENVICTICA</span>
+      {consoleMark && <small>L4 GATE</small>}
+    </a>
   );
 }
 
-function AuditPage() {
-  const evaluationsQuery = useListRiskEvaluations({ limit: 50 });
-  const [selectedId, setSelectedId] = useState<string>();
-  const selected = useMemo(() => evaluationsQuery.data?.find((item) => item.id === selectedId) ?? evaluationsQuery.data?.[0], [evaluationsQuery.data, selectedId]);
-  const records = evaluationsQuery.data ?? [];
+function Button({
+  children,
+  onClick,
+  kind = 'primary',
+  disabled = false,
+  testId,
+  type = 'button',
+}: {
+  children: ReactNode;
+  onClick?: () => void;
+  kind?: 'primary' | 'outline' | 'subtle';
+  disabled?: boolean;
+  testId?: string;
+  type?: 'button' | 'submit';
+}) {
   return (
-    <main className="page-frame">
-      <header className="page-intro">
-        <div>
-          <div className="eyebrow">Audit log</div>
-          <h1 className="page-title">Every decision leaves a trail.</h1>
-          <p className="page-subtitle">Review the latest screening events and the exact context behind each automated recommendation.</p>
-        </div>
-        <div className="micro-copy"><Fingerprint size={13} style={{ verticalAlign: 'text-bottom' }} /> Immutable screening record</div>
-      </header>
-      {evaluationsQuery.error ? <ErrorState message={errorMessage(evaluationsQuery.error, 'Audit history could not be loaded.')} onRetry={() => void evaluationsQuery.refetch()} /> : null}
-      <div className="audit-layout">
-        <section className="panel audit-list" data-testid="card-audit-list">
-          <div className="audit-list-header"><div className="panel-title"><Clock3 size={17} /> Recent decisions</div><span className="audit-list-count" data-testid="text-audit-count">{records.length} records</span></div>
-          {evaluationsQuery.isLoading ? <>{[1, 2, 3, 4, 5].map((item) => <div className="skeleton-row" key={item} data-testid={`skeleton-audit-${item}`} />)}</> : records.length === 0 ? (
-            <div className="decision-empty" style={{ minHeight: 340 }} data-testid="empty-audit-list"><div className="empty-mark"><FileText size={23} /></div><div className="empty-title">No screening records yet</div><div className="empty-copy">Submit a clause from the screening workspace to create the first audit event.</div><Link href="/" className="audit-preview-link" style={{ marginTop: 17 }} data-testid="link-start-screening">Start screening <ChevronRight size={13} /></Link></div>
-          ) : records.map((evaluation) => (
-            <button className="audit-row" key={evaluation.id} onClick={() => setSelectedId(evaluation.id)} data-selected={selected?.id === evaluation.id} data-testid={`button-audit-record-${evaluation.id}`}>
-              <div className="audit-row-top"><span className="audit-source">{evaluation.sourceName || 'Pasted clause'}</span><span className="audit-date">{formatDate(evaluation.createdAt, false)}</span></div>
-              <div className="audit-row-bottom"><DecisionPill decision={evaluation.decision} /><span className="audit-score">Score {evaluation.riskScore}</span><span className="risk-tag">{evaluation.riskLevel}</span></div>
-            </button>
-          ))}
-        </section>
-        <AuditDetail evaluation={selected} />
-      </div>
-    </main>
-  );
-}
-
-function AppShell({ children }: { children: ReactNode }) {
-  const [location] = useLocation();
-  const isAudit = location === '/audit';
-  return (
-    <div className="workspace-shell">
-      <aside className="side-rail" data-testid="navigation-sidebar">
-        <div className="rail-kicker">Legal operations</div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 13 }}>
-          <Scale size={22} color="hsl(var(--sidebar-primary))" />
-          <div style={{ fontSize: 14, fontWeight: 700, letterSpacing: '-.02em' }}>Clause screening</div>
-        </div>
-        <div className="rail-rule" />
-        <div className="rail-kicker" style={{ margin: '0 8px 10px' }}>Workspace</div>
-        <nav className="rail-nav" aria-label="Primary navigation">
-          <Link href="/" className="rail-link" data-active={String(!isAudit)} data-testid="link-analyze"><ScanLine size={17} /> Analyze clause</Link>
-          <Link href="/audit" className="rail-link" data-active={String(isAudit)} data-testid="link-audit"><Fingerprint size={17} /> Audit history</Link>
-        </nav>
-        <div className="threshold-panel" data-testid="card-threshold">
-          <div className="rail-kicker">Fixed decision threshold</div>
-          <div className="threshold-number" style={{ marginTop: 10 }} data-testid="text-threshold">80</div>
-          <div style={{ color: 'hsl(var(--sidebar-foreground) / .64)', fontSize: 11, lineHeight: 1.5, marginTop: 8 }}>Scores at or above 80 are intercepted for legal review.</div>
-        </div>
-        <div style={{ color: 'hsl(var(--sidebar-foreground) / .42)', font: '500 10px/1 var(--app-font-mono)', margin: '17px 8px 0' }}>CONTROLLED WORKSPACE</div>
-      </aside>
-      <div className="main-column">
-        <div className="mobile-top">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Scale size={18} color="hsl(var(--sidebar-primary))" /><span style={{ fontSize: 12, fontWeight: 700 }}>Clause screening</span></div>
-          <nav className="mobile-nav" aria-label="Mobile navigation">
-            <Link href="/" data-active={String(!isAudit)} data-testid="link-mobile-analyze"><ScanLine size={16} /></Link>
-            <Link href="/audit" data-active={String(isAudit)} data-testid="link-mobile-audit"><Fingerprint size={16} /></Link>
-          </nav>
-        </div>
-        <header className="topbar">
-          <span className="topbar-label">{isAudit ? 'Audit history' : 'Screening workspace'} / v1 control set</span>
-          <div className="topbar-right"><span className="system-state" data-testid="status-system"><span className="status-dot" /> System ready</span><CircleHelp size={16} color="hsl(var(--muted-foreground))" /></div>
-        </header>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function RoutedErrorBoundary({ children }: { children: ReactNode }) {
-  const [location] = useLocation();
-  return <ErrorBoundary resetKey={location}>{children}</ErrorBoundary>;
-}
-
-function Router() {
-  return (
-    <AppShell>
-      <RoutedErrorBoundary>
-        <Switch>
-          <Route path="/" component={AnalyzePage} />
-          <Route path="/audit" component={AuditPage} />
-          <Route component={NotFound} />
-        </Switch>
-      </RoutedErrorBoundary>
-    </AppShell>
+    <button
+      type={type}
+      disabled={disabled}
+      className={`btn ${kind}`}
+      onClick={onClick}
+      data-testid={testId}
+    >
+      {children}
+    </button>
   );
 }
 
 function App() {
+  const [path, setPath] = useLocation();
+  const isConsole = path === '/reviews' || path.startsWith('/reviews/');
+  const [decisions, setDecisions] = useState<Decision[]>(() =>
+    readStoredArray(decisionStorageKey, initialDecisions),
+  );
+  const [audit, setAudit] = useState<AuditLog[]>(() =>
+    readStoredArray(auditStorageKey, initialAudit),
+  );
+  const [role, setRole] = useState<Role>('operator-admin');
+  const [tab, setTab] = useState<Tab>('Queue');
+  const [matrixInitialized, setMatrixInitialized] = useState(false);
+  const [filter, setFilter] = useState<QueueFilter>('mine');
+  const [showEmpty, setShowEmpty] = useState(false);
+  const [selected, setSelected] = useState<Decision | null>(null);
+  const [rationale, setRationale] = useState('');
+  const [contractType, setContractType] = useState('SaaS');
+  const [clause, setClause] = useState('Vendor liability is uncapped.');
+  const [profile, setProfile] =
+    useState<EvaluationProfile>('Tier-4 Fail-Closed');
+  const [evaluation, setEvaluation] = useState<Evaluation>(
+    clausePresets[0].result,
+  );
+  const [hasSubmitted, setHasSubmitted] = useState(false);
+  const [error, setError] = useState('');
+  const [isEvaluating, setIsEvaluating] = useState(false);
+  const [isSavingDecision, setIsSavingDecision] = useState(false);
+  const [notice, setNotice] = useState('');
+  const noticeTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => persist(decisionStorageKey, decisions), [decisions]);
+  useEffect(() => persist(auditStorageKey, audit), [audit]);
+
+  useEffect(() => {
+    if (!selected) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSelected(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selected]);
+
+  useEffect(
+    () => () => {
+      if (noticeTimer.current !== undefined) {
+        window.clearTimeout(noticeTimer.current);
+      }
+    },
+    [],
+  );
+
+  const myDecisionCount = decisions.filter((item) => item.assignedToMe).length;
+  const visibleDecisions = useMemo(
+    () =>
+      filter === 'mine'
+        ? decisions.filter((item) => item.assignedToMe)
+        : decisions,
+    [decisions, filter],
+  );
+  const displayedDecisions =
+    filter === 'mine' && showEmpty ? [] : visibleDecisions;
+
+  function showToast(message: string) {
+    setNotice(message);
+    if (noticeTimer.current !== undefined) {
+      window.clearTimeout(noticeTimer.current);
+    }
+    noticeTimer.current = window.setTimeout(() => setNotice(''), 3600);
+  }
+
+  function navigate(nextPath: string) {
+    setPath(nextPath);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function switchTab(nextTab: Tab) {
+    if (nextTab === 'Matrix' && !matrixInitialized) {
+      const firstPreset = clausePresets[0];
+      setClause(firstPreset.text);
+      setEvaluation(firstPreset.result);
+      setMatrixInitialized(true);
+    }
+    setTab(nextTab);
+    setSelected(null);
+  }
+
+  function changeRole(nextRole: Role, preserveOpenDecision = false) {
+    setRole(nextRole);
+    setTab(nextRole === 'operator-admin' ? 'Queue' : 'Metrics');
+    if (!preserveOpenDecision) setSelected(null);
+    showToast(
+      nextRole === 'operator-admin'
+        ? 'Operator-Admin mode · Decision actions enabled'
+        : 'Auditor-Guest mode · Read-only inspection',
+    );
+  }
+
+  async function evaluateClause() {
+    if (!clause.trim()) {
+      setError('Paste or type a clause before evaluating.');
+      return;
+    }
+
+    setError('');
+    setIsEvaluating(true);
+    const startedAt = performance.now();
+    try {
+      const assessed = assessClause(clause.trim(), contractType, profile);
+      const fullHash = await fingerprint(`${contractType}\n${clause.trim()}`);
+      const latency = `${Math.max(0.1, performance.now() - startedAt).toFixed(1)}ms`;
+      const result: Evaluation = {
+        ...assessed,
+        latency,
+        evidenceHash: `${fullHash.slice(0, 8)}…${fullHash.slice(-6)}`,
+      };
+      setEvaluation(result);
+      setHasSubmitted(true);
+
+      if (role === 'operator-admin') {
+        setAudit((current) => [
+          {
+            timestamp: new Date().toISOString().slice(11, 19) + ' UTC',
+            clauseHash: result.evidenceHash,
+            document: contractType,
+            verdict: result.verdict,
+            latency: result.latency,
+            proofId: `LOCAL-${fullHash.slice(0, 8).toUpperCase()}`,
+          },
+          ...current,
+        ]);
+      }
+      showToast(`Local rule check complete · ${result.action}`);
+    } catch {
+      setError('The local evaluation could not be completed. Try again.');
+    } finally {
+      setIsEvaluating(false);
+    }
+  }
+
+  async function resolveDecision(verdict: 'APPROVE' | 'ESCALATE') {
+    if (!selected || role !== 'operator-admin') return;
+    const item = selected;
+    setIsSavingDecision(true);
+    try {
+      const fullHash = await fingerprint(
+        `${item.id}\n${item.clauseExcerpt}\n${rationale.trim()}`,
+      );
+      const log: AuditLog = {
+        timestamp: new Date().toISOString().slice(11, 19) + ' UTC',
+        clauseHash: `${fullHash.slice(0, 8)}…${fullHash.slice(-6)}`,
+        document: item.title,
+        verdict,
+        latency: '—',
+        proofId: `LOCAL-${fullHash.slice(0, 8).toUpperCase()}`,
+        rationale: rationale.trim() || undefined,
+      };
+      setAudit((current) => [log, ...current]);
+      setDecisions((current) =>
+        current.filter((decision) => decision.id !== item.id),
+      );
+      setSelected(null);
+      setRationale('');
+      showToast(
+        verdict === 'APPROVE'
+          ? `${item.id} marked approved · Local audit record added`
+          : `${item.id} escalated · Local audit record added`,
+      );
+    } finally {
+      setIsSavingDecision(false);
+    }
+  }
+
+  function jumpToMatrix() {
+    document
+      .getElementById('risk-matrix')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
   return (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
-          <Router />
-        </WouterRouter>
-        <Toaster />
-      </TooltipProvider>
-    </QueryClientProvider>
+    <>
+      {isConsole ? (
+        <main className="console-shell">
+          <header className="console-header">
+            <Brand consoleMark />
+            <nav className="top-tabs" aria-label="Console sections">
+              {(['Queue', 'Metrics', 'Matrix'] as const).map((item) => (
+                <button
+                  type="button"
+                  key={item}
+                  className={tab === item ? 'active' : ''}
+                  onClick={() => switchTab(item)}
+                  data-testid={`tab-${item.toLowerCase()}`}
+                  aria-current={tab === item ? 'page' : undefined}
+                >
+                  <span className="tab-icon" aria-hidden="true">
+                    {item === 'Queue' ? (
+                      <Layers3 size={14} />
+                    ) : item === 'Metrics' ? (
+                      <Activity size={14} />
+                    ) : (
+                      <Gauge size={14} />
+                    )}
+                  </span>
+                  {item}
+                  {item === 'Queue' && (
+                    <span className="tab-count">
+                      {showEmpty ? 0 : myDecisionCount}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </nav>
+            <div className="role-switch" aria-label="Demo role">
+              <span>ROLE</span>
+              <button
+                type="button"
+                onClick={() => changeRole('operator-admin')}
+                className={role === 'operator-admin' ? 'selected' : ''}
+                data-testid="role-operator"
+                aria-pressed={role === 'operator-admin'}
+              >
+                operator-admin
+              </button>
+              <button
+                type="button"
+                onClick={() => changeRole('auditor-guest')}
+                className={role === 'auditor-guest' ? 'selected' : ''}
+                data-testid="role-auditor"
+                aria-pressed={role === 'auditor-guest'}
+              >
+                auditor-guest
+              </button>
+            </div>
+          </header>
+
+          <div className="statusbar">
+            <span>
+              <i /> Local rule demo
+            </span>
+            <span>
+              <Activity size={13} /> Clause text stays here
+            </span>
+            <span>
+              <Shield size={13} /> No API calls
+            </span>
+            <span>
+              <LockKeyhole size={13} /> Sample workspace
+            </span>
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              data-testid="link-landing"
+            >
+              Landing <ArrowUpRight size={13} />
+            </button>
+          </div>
+
+          <div className="console-backdrop" aria-hidden="true" />
+          <section className="console-content">
+            {role === 'auditor-guest' && (
+              <div className="auditor-banner" role="status">
+                <LockKeyhole size={15} />
+                <span>
+                  <strong>Read-only inspection mode.</strong> Evaluation is
+                  local; decision changes are disabled for this role.
+                </span>
+              </div>
+            )}
+
+            {tab === 'Queue' && (
+              <QueueTab
+                decisions={displayedDecisions}
+                myCount={showEmpty ? 0 : myDecisionCount}
+                restoreCount={myDecisionCount}
+                allCount={decisions.length}
+                filter={filter}
+                showEmpty={showEmpty}
+                onToggleEmpty={() => {
+                  setShowEmpty((current) => !current);
+                  setFilter('mine');
+                }}
+                onFilter={setFilter}
+                onOpen={(item) => {
+                  setSelected(item);
+                  setRationale('');
+                }}
+              />
+            )}
+
+            {tab === 'Metrics' && (
+              <MetricsTab
+                decisions={decisions}
+                audit={audit}
+                onJumpToQueue={() => switchTab('Queue')}
+              />
+            )}
+
+            {tab === 'Matrix' && (
+              <MatrixTab
+                clause={clause}
+                setClause={setClause}
+                contractType={contractType}
+                setContractType={setContractType}
+                profile={profile}
+                setProfile={setProfile}
+                error={error}
+                evaluation={evaluation}
+                readOnlyProfile={role === 'auditor-guest'}
+                isEvaluating={isEvaluating}
+                onEvaluate={evaluateClause}
+                onPreset={(preset) => {
+                  setClause(preset.text);
+                  setEvaluation(preset.result);
+                  setError('');
+                }}
+              />
+            )}
+          </section>
+
+          <footer className="console-footer">
+            <span>ENVICTICA <i>·</i> L4 FIDUCIARY GATE</span>
+            <span>LOCAL DEMO DATA · STORED IN THIS BROWSER</span>
+          </footer>
+
+          {selected && (
+            <DecisionDrawer
+              decision={selected}
+              rationale={rationale}
+              setRationale={setRationale}
+              role={role}
+              saving={isSavingDecision}
+              onClose={() => setSelected(null)}
+              onResolve={resolveDecision}
+              onSwitchRole={() => changeRole('operator-admin', true)}
+            />
+          )}
+        </main>
+      ) : (
+        <main className="landing">
+          <header className="landing-header">
+            <Brand />
+            <div className="landing-links">
+              <a
+                className="header-link"
+                href="https://github.com/SissyJo23/circuit-breaker"
+                target="_blank"
+                rel="noreferrer"
+                data-testid="link-source"
+              >
+                GitHub Source <ArrowUpRight size={13} />
+              </a>
+              <a
+                className="header-link"
+                href="/reviews"
+                onClick={(event) => {
+                  event.preventDefault();
+                  navigate('/reviews');
+                }}
+                data-testid="link-reviews"
+              >
+                Reviews Queue <ArrowRight size={13} />
+              </a>
+            </div>
+          </header>
+
+          <section className="hero wrap">
+            <div className="eyebrow hero-eyebrow">
+              <i /> OPERATIONAL DECISION INTELLIGENCE · L4 FIDUCIARY GATE
+            </div>
+            <h1>
+              Risk, made <em>legible.</em>
+            </h1>
+            <p>
+              Review illustrative contract signals, make accountable decisions,
+              and keep sample evidence attached to the work. Clause text stays
+              in this browser.
+            </p>
+            <div className="hero-actions">
+              <Button onClick={jumpToMatrix} testId="button-open-matrix">
+                Open Risk Matrix <ArrowDown size={15} />
+              </Button>
+              <a
+                className="btn outline"
+                href="https://github.com/SissyJo23/circuit-breaker/blob/main/docs/ENV-BENCH-2026-CS01.md"
+                target="_blank"
+                rel="noreferrer"
+                data-testid="link-case-study"
+              >
+                Audit Case Study <ArrowUpRight size={15} />
+              </a>
+            </div>
+
+            <section className="matrix-card" id="risk-matrix">
+              <div className="matrix-title">
+                <span>INTERACTIVE RISK MATRIX</span>
+                <span className="engine-status">
+                  <i /> Local Rules Ready
+                </span>
+              </div>
+              <MatrixForm
+                variant="landing"
+                clause={clause}
+                setClause={setClause}
+                contractType={contractType}
+                setContractType={setContractType}
+                profile={profile}
+                setProfile={setProfile}
+                error={error}
+                evaluation={evaluation}
+                showResult={hasSubmitted}
+                isEvaluating={isEvaluating}
+                onEvaluate={evaluateClause}
+              />
+            </section>
+
+            <div className="metric-strip">
+              <Metric label="CLAUSE TEXT EGRESS" value="0" />
+              <Metric label="MODEL BENCHMARK" value="Not measured" />
+              <Metric label="RULE PROFILE" value="Tier-4" />
+              <Metric label="EVALUATOR" value="Local demo" />
+            </div>
+          </section>
+
+          <footer className="landing-footer">
+            <span>
+              © 2026 Envictica <i>·</i> L4 Fiduciary Gate
+            </span>
+            <span>
+              Local demo · Not legal advice · No clause text leaves this browser
+            </span>
+          </footer>
+        </main>
+      )}
+
+      {notice && (
+        <div className="toast-banner" role="status" aria-live="polite">
+          <span className="toast-dot" />
+          {notice}
+        </div>
+      )}
+    </>
+  );
+}
+
+function QueueTab({
+  decisions,
+  myCount,
+  restoreCount,
+  allCount,
+  filter,
+  showEmpty,
+  onToggleEmpty,
+  onFilter,
+  onOpen,
+}: {
+  decisions: Decision[];
+  myCount: number;
+  restoreCount: number;
+  allCount: number;
+  filter: QueueFilter;
+  showEmpty: boolean;
+  onToggleEmpty: () => void;
+  onFilter: (filter: QueueFilter) => void;
+  onOpen: (decision: Decision) => void;
+}) {
+  const noMine = filter === 'mine' && decisions.length === 0;
+  const noItems = filter === 'all' && decisions.length === 0;
+
+  return (
+    <>
+      <div className="console-intro queue-intro">
+        <div className="console-title-area">
+          <span className="eyebrow">DECISION WORKSPACE</span>
+          <h1>Decisions awaiting me</h1>
+          <p>Clear reviews. Accountable decisions. Built-in proof.</p>
+        </div>
+        <div className="queue-tools">
+          <Button
+            kind="subtle"
+            onClick={onToggleEmpty}
+            testId="button-toggle-empty"
+          >
+            {showEmpty
+              ? `Restore My Decisions (${restoreCount})`
+              : 'Simulate Empty Personal Queue'}
+          </Button>
+          <div className="segmented" aria-label="Queue filter">
+            <button
+              type="button"
+              className={filter === 'mine' ? 'on' : ''}
+              onClick={() => onFilter('mine')}
+              data-testid="filter-mine"
+              aria-pressed={filter === 'mine'}
+            >
+              My decisions (<span>{myCount}</span>)
+            </button>
+            <button
+              type="button"
+              className={filter === 'all' ? 'on' : ''}
+              onClick={() => onFilter('all')}
+              data-testid="filter-all"
+              aria-pressed={filter === 'all'}
+            >
+              All pending (<span>{allCount}</span>)
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {decisions.length > 0 ? (
+        <div className="decision-list" data-testid="decision-list">
+          {decisions.map((decision) => (
+            <article
+              className="decision-card"
+              key={decision.id}
+              data-testid={`decision-${decision.id}`}
+            >
+              <div className="card-main">
+                <div className="meta-line">
+                  <span className="mono">{decision.id}</span>
+                  <span
+                    className={`pill ${
+                      decision.severity === 'critical'
+                        ? 'critical'
+                        : decision.severity === 'high'
+                          ? 'high'
+                          : 'elevated'
+                    }`}
+                  >
+                    {decision.riskTier}
+                  </span>
+                  {decision.assignedToMe && (
+                    <span className="pill mine-pill">My Decision</span>
+                  )}
+                  {!decision.assignedToMe && (
+                    <span className="pill team-pill">Team Queue</span>
+                  )}
+                  <span className="sla">
+                    <Clock3 size={13} /> {decision.sla} remaining
+                  </span>
+                </div>
+                <h2>{decision.title}</h2>
+                <div className="details-line">
+                  <span>{decision.counterparty}</span>
+                  <b>·</b>
+                  <span>Submitted by {decision.submittedBy}</span>
+                  <b>·</b>
+                  <span className="reviewer">
+                    Reviewer: {decision.independentReviewer}
+                  </span>
+                </div>
+                <div className="evidence-line">
+                  <FileCheck2 size={13} /> Evidence attached (
+                  {decision.evidence.length})
+                </div>
+              </div>
+              <Button
+                onClick={() => onOpen(decision)}
+                testId={`button-review-${decision.id}`}
+              >
+                Review &amp; Decide <ChevronRight size={15} />
+              </Button>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="empty-state" data-testid="queue-empty-state">
+          <div className="empty-icon">
+            {noMine && !showEmpty ? <Layers3 /> : <CheckCircle2 />}
+          </div>
+          <span className="eyebrow">DECISIONS AWAITING ME / CURRENT STATE</span>
+          <h2>
+            {noItems
+              ? 'No pending decisions.'
+              : showEmpty
+                ? 'No decisions awaiting you.'
+                : 'Your queue is clear.'}
+          </h2>
+          <p>
+            {showEmpty
+              ? 'Your personal queue is clear. Team decisions remain available in the all-pending view.'
+              : 'When a request requires review, it will appear here with its submitter, independent reviewer, and decision context.'}
+          </p>
+          {noMine && (
+            <button
+              type="button"
+              className="text-link"
+              onClick={() => onFilter('all')}
+              data-testid="button-view-team"
+            >
+              View all team pending ({allCount}) <ArrowRight size={14} />
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function MetricsTab({
+  decisions,
+  audit,
+  onJumpToQueue,
+}: {
+  decisions: Decision[];
+  audit: AuditLog[];
+  onJumpToQueue: () => void;
+}) {
+  return (
+    <>
+      <div className="console-intro metrics-intro">
+        <div className="console-title-area">
+          <span className="eyebrow">OPERATIONAL POSTURE</span>
+          <h1>System Posture &amp; Control Telemetry</h1>
+          <p>
+            A local demonstration view. Production accuracy and telemetry are
+            not connected.
+          </p>
+        </div>
+        <div className="cluster-pill">
+          <Gauge size={14} /> BROWSER-LOCAL DEMO
+        </div>
+      </div>
+
+      <div className="metric-grid">
+        <Metric
+          icon={<Activity />}
+          label="Evaluation latency"
+          value="Measured locally"
+          caption="Varies by browser and device"
+        />
+        <Metric
+          icon={<CheckCircle2 />}
+          label="Benchmark accuracy"
+          value="Not measured"
+          caption="No production benchmark is connected"
+        />
+        <Metric
+          icon={<Shield />}
+          label="Execution guardrail"
+          value="Tier-4"
+          caption="Illustrative local rule threshold"
+        />
+        <Metric
+          icon={<LockKeyhole />}
+          label="Contract text egress"
+          value="0"
+          caption="Clause text is not sent to an API"
+        />
+      </div>
+
+      <div className="audit-section">
+        <div className="section-heading">
+          <div>
+            <span className="eyebrow">LOCAL DECISION TRAIL</span>
+            <h2>Recent evaluation &amp; audit records</h2>
+            <p>
+              Sample records and actions created in this browser only.
+            </p>
+          </div>
+          <Button
+            kind="subtle"
+            onClick={onJumpToQueue}
+            testId="button-jump-queue"
+          >
+            Jump to Active Queue <ArrowUpRight size={14} />
+          </Button>
+        </div>
+        <AuditTable audit={audit} />
+      </div>
+
+      <div className="panel-note">
+        <Fingerprint size={17} />
+        <div>
+          <strong>Browser-local records</strong>
+          <p>
+            The {decisions.length} sample decisions and {audit.length} audit
+            records are stored on this device, not on a shared server.
+          </p>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function MatrixTab({
+  clause,
+  setClause,
+  contractType,
+  setContractType,
+  profile,
+  setProfile,
+  error,
+  evaluation,
+  readOnlyProfile,
+  isEvaluating,
+  onEvaluate,
+  onPreset,
+}: {
+  clause: string;
+  setClause: (value: string) => void;
+  contractType: string;
+  setContractType: (value: string) => void;
+  profile: EvaluationProfile;
+  setProfile: (value: EvaluationProfile) => void;
+  error: string;
+  evaluation: Evaluation;
+  readOnlyProfile: boolean;
+  isEvaluating: boolean;
+  onEvaluate: () => Promise<void>;
+  onPreset: (preset: (typeof clausePresets)[number]) => void;
+}) {
+  return (
+    <>
+      <div className="console-intro matrix-intro">
+        <div className="console-title-area">
+          <span className="eyebrow">LOCAL CLAUSE SANDBOX</span>
+          <h1>Risk Matrix Sandbox</h1>
+          <p>
+            Try sample clauses against the illustrative rules. No text leaves
+            this browser.
+          </p>
+        </div>
+      </div>
+      <div className="matrix-layout">
+        <section className="matrix-input-panel">
+          <MatrixForm
+            variant="console"
+            clause={clause}
+            setClause={setClause}
+            contractType={contractType}
+            setContractType={setContractType}
+            profile={profile}
+            setProfile={setProfile}
+            error={error}
+            evaluation={evaluation}
+            showResult={false}
+            readOnlyProfile={readOnlyProfile}
+            isEvaluating={isEvaluating}
+            onEvaluate={onEvaluate}
+            onPreset={onPreset}
+          />
+        </section>
+        <EvaluationPanel evaluation={evaluation} />
+      </div>
+    </>
+  );
+}
+
+function MatrixForm({
+  variant,
+  clause,
+  setClause,
+  contractType,
+  setContractType,
+  profile,
+  setProfile,
+  error,
+  evaluation,
+  showResult,
+  readOnlyProfile = false,
+  isEvaluating,
+  onEvaluate,
+  onPreset,
+}: {
+  variant: 'landing' | 'console';
+  clause: string;
+  setClause: (value: string) => void;
+  contractType: string;
+  setContractType: (value: string) => void;
+  profile: EvaluationProfile;
+  setProfile: (value: EvaluationProfile) => void;
+  error: string;
+  evaluation: Evaluation;
+  showResult: boolean;
+  readOnlyProfile?: boolean;
+  isEvaluating: boolean;
+  onEvaluate: () => Promise<void>;
+  onPreset?: (preset: (typeof clausePresets)[number]) => void;
+}) {
+  const isLanding = variant === 'landing';
+  const textareaId = isLanding ? 'landing-clause' : 'console-clause';
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void onEvaluate();
+  }
+
+  return (
+    <>
+      {isLanding ? (
+        <form className="matrix-form landing-form" onSubmit={submit}>
+          <label className="form-label" htmlFor="landing-contract">
+            1. Contract Archetype
+          </label>
+          <div className="select-wrap">
+            <select
+              id="landing-contract"
+              value={contractType}
+              onChange={(event) => setContractType(event.target.value)}
+              data-testid="select-contract-type"
+            >
+              {contractTypes.map((option) => (
+                <option value={option.value} key={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={15} aria-hidden="true" />
+          </div>
+
+          <label className="form-label clause-label" htmlFor={textareaId}>
+            2. Clause Text to Evaluate
+          </label>
+          <textarea
+            id={textareaId}
+            className="clause-input"
+            value={clause}
+            onChange={(event) => setClause(event.target.value)}
+            maxLength={5000}
+            rows={3}
+            placeholder="Paste a contract clause to analyze..."
+            aria-describedby={error ? 'landing-error' : 'landing-local-note'}
+            data-testid="input-clause"
+          />
+          {error && (
+            <p className="form-error" id="landing-error" role="alert">
+              {error}
+            </p>
+          )}
+          <button
+            className="execute-btn"
+            type="submit"
+            disabled={isEvaluating}
+            data-testid="button-evaluate"
+          >
+            {isEvaluating ? 'Evaluating locally…' : 'Execute Real-Time Analysis'}
+          </button>
+          <span className="sr-only" id="landing-local-note">
+            Clause text remains in this browser. Local rules are illustrative.
+          </span>
+
+          {showResult && (
+            <LandingResult evaluation={evaluation} />
+          )}
+        </form>
+      ) : (
+        <form className="matrix-form console-form" onSubmit={submit}>
+          <div className="preset-row">
+            <span className="form-label">Preset Simulation Clauses:</span>
+            <div className="preset-buttons">
+              {clausePresets.map((preset) => (
+                <button
+                  type="button"
+                  className="preset-button"
+                  key={preset.id}
+                  onClick={() => onPreset?.(preset)}
+                  data-testid={`preset-${preset.id}`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="profile-row">
+            <label className="form-label" htmlFor="evaluation-profile">
+              Evaluation profile
+            </label>
+            <select
+              id="evaluation-profile"
+              value={profile}
+              onChange={(event) =>
+                setProfile(event.target.value as EvaluationProfile)
+              }
+              disabled={readOnlyProfile}
+              data-testid="select-evaluation-profile"
+            >
+              {evaluationProfiles.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <label className="form-label" htmlFor={textareaId}>
+            Contract Clause Excerpt for Local Evaluation
+          </label>
+          <textarea
+            id={textareaId}
+            className="clause-input"
+            value={clause}
+            onChange={(event) => setClause(event.target.value)}
+            maxLength={5000}
+            rows={6}
+            placeholder="Paste or type a legal clause to evaluate..."
+            aria-describedby={error ? 'console-error' : 'console-local-note'}
+            data-testid="input-console-clause"
+          />
+          <div className="matrix-submit-row">
+            <span className="route-indicator">
+              <LockKeyhole size={12} /> LOCAL / NO API REQUEST
+            </span>
+            <button
+              className="execute-btn compact"
+              type="submit"
+              disabled={isEvaluating}
+              data-testid="button-console-evaluate"
+            >
+              {isEvaluating ? 'Evaluating…' : 'Evaluate Clause'}
+              <ArrowRight size={14} />
+            </button>
+          </div>
+          {error && (
+            <p className="form-error" id="console-error" role="alert">
+              {error}
+            </p>
+          )}
+          <span className="sr-only" id="console-local-note">
+            Clause text remains in this browser and is not sent to an API.
+          </span>
+        </form>
+      )}
+    </>
+  );
+}
+
+function LandingResult({ evaluation }: { evaluation: Evaluation }) {
+  return (
+    <section className="landing-result" aria-live="polite">
+      <div className="landing-result-head">
+        <div className={`result-pill ${evaluation.action.toLowerCase()}`}>
+          {evaluation.action}
+        </div>
+        <span className="result-score">
+          Score: <strong>{evaluation.riskScore}/100</strong>
+        </span>
+        <span className="result-record">
+          Local record #{evaluation.evidenceHash}
+        </span>
+      </div>
+      <div className="redline-title">Illustrative Redline Suggestion</div>
+      <div className="redline-box">{evaluation.redline}</div>
+      <p className="rationale-text">{evaluation.rationale}</p>
+      <p className="result-disclaimer">Not legal advice.</p>
+    </section>
+  );
+}
+
+function EvaluationPanel({ evaluation }: { evaluation: Evaluation }) {
+  return (
+    <section className="evaluation-panel" data-testid="evaluation-result">
+      <div className="evaluation-panel-head">
+        <span>Illustrative Rule Result</span>
+        <span>{evaluation.latency}</span>
+      </div>
+      <div className="evaluation-score-row">
+        <div>
+          <small>RISK SCORE</small>
+          <strong>{evaluation.riskScore}</strong>
+          <span>/100</span>
+        </div>
+        <div className="evaluation-tier">
+          <span className={`verdict ${evaluation.verdict.toLowerCase()}`}>
+            {evaluation.verdict}
+          </span>
+          <small>{evaluation.tier}</small>
+        </div>
+      </div>
+      <div className="evaluation-rules">
+        <h2>
+          Triggered demo rules ({evaluation.triggeredRules.length})
+        </h2>
+        {evaluation.triggeredRules.map((rule) => (
+          <RuleCard rule={rule} key={rule.code} />
+        ))}
+      </div>
+      <div className="evaluation-hash">
+        <span>
+          <Fingerprint size={14} /> Local record fingerprint
+        </span>
+        <code>{evaluation.evidenceHash}</code>
+      </div>
+      <p className="evaluation-disclaimer">
+        Illustrative keyword rules only. Not legal advice or a legal-risk
+        determination.
+      </p>
+    </section>
+  );
+}
+
+function RuleCard({ rule }: { rule: Rule }) {
+  return (
+    <article className="rule-card">
+      <div>
+        <span className="rule-code">{rule.code}</span>
+        <strong>{rule.title}</strong>
+      </div>
+      <p>{rule.detail}</p>
+    </article>
+  );
+}
+
+function AuditTable({ audit }: { audit: AuditLog[] }) {
+  return (
+    <div className="audit-table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Timestamp</th>
+            <th>Clause Hash</th>
+            <th>Document / Context</th>
+            <th>Gate Verdict</th>
+            <th>Latency</th>
+            <th className="align-right">Local Record ID</th>
+          </tr>
+        </thead>
+        <tbody>
+          {audit.map((row, index) => (
+            <tr key={`${row.proofId}-${index}`}>
+              <td className="mono">{row.timestamp}</td>
+              <td className="mono hash">{row.clauseHash}</td>
+              <td>
+                {row.document}
+                {row.rationale && (
+                  <small className="audit-rationale">
+                    Rationale: {row.rationale}
+                  </small>
+                )}
+              </td>
+              <td>
+                <span className={`verdict ${row.verdict.toLowerCase()}`}>
+                  {row.verdict}
+                </span>
+              </td>
+              <td className="mono">{row.latency}</td>
+              <td className="mono proof align-right">{row.proofId}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {audit.length === 0 && (
+        <p className="table-empty">No local audit entries yet.</p>
+      )}
+    </div>
+  );
+}
+
+function DecisionDrawer({
+  decision,
+  rationale,
+  setRationale,
+  role,
+  saving,
+  onClose,
+  onResolve,
+  onSwitchRole,
+}: {
+  decision: Decision;
+  rationale: string;
+  setRationale: (value: string) => void;
+  role: Role;
+  saving: boolean;
+  onClose: () => void;
+  onResolve: (verdict: 'APPROVE' | 'ESCALATE') => Promise<void>;
+  onSwitchRole: () => void;
+}) {
+  return (
+    <div
+      className="drawer-scrim"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+      data-testid="decision-drawer-scrim"
+    >
+      <aside
+        className="decision-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="drawer-title"
+        data-testid="decision-drawer"
+      >
+        <div className="drawer-head">
+          <div>
+            <span className="eyebrow">
+              {decision.id} · {decision.riskTier}
+            </span>
+            <h2 id="drawer-title">Decision review</h2>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Close review drawer"
+            onClick={onClose}
+            data-testid="button-close-drawer"
+          >
+            <X />
+          </button>
+        </div>
+        <div className="drawer-scroll">
+          <h3>{decision.title}</h3>
+          <p className="drawer-counterparty">{decision.counterparty}</p>
+          <div className="drawer-stat">
+            <span>Submitted by</span>
+            <b>{decision.submittedBy}</b>
+          </div>
+          <div className="drawer-stat">
+            <span>Independent reviewer</span>
+            <b>{decision.independentReviewer}</b>
+          </div>
+          <div className="drawer-block">
+            <label>FLAGGED CLAUSE EXCERPT</label>
+            <blockquote>“{decision.clauseExcerpt}”</blockquote>
+          </div>
+          <div className="drawer-block">
+            <label>CONTROL GATE RATIONALE</label>
+            <p>{decision.gateRationale}</p>
+          </div>
+          <div className="drawer-block">
+            <label>ATTACHED EVIDENCE ({decision.evidence.length})</label>
+            {decision.evidence.map((item) => (
+              <div className="evidence-item" key={item.id}>
+                <FileCheck2 size={15} />
+                <div>
+                  <b>{item.label}</b>
+                  <small>
+                    {item.id} <code>{item.hash}</code>
+                  </small>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="drawer-block">
+            <label htmlFor="decision-rationale">
+              OPTIONAL DECISION RATIONALE
+            </label>
+            <textarea
+              id="decision-rationale"
+              rows={3}
+              maxLength={500}
+              value={rationale}
+              onChange={(event) => setRationale(event.target.value)}
+              placeholder="Add a note to this local audit record…"
+              disabled={role === 'auditor-guest'}
+              data-testid="input-decision-rationale"
+            />
+            <small className="field-hint">
+              {role === 'auditor-guest'
+                ? 'Auditor access is read-only.'
+                : 'Saved with the decision in this browser.'}
+            </small>
+          </div>
+        </div>
+        <div className="drawer-actions">
+          {role === 'auditor-guest' ? (
+            <div className="read-only">
+              <LockKeyhole size={15} /> Auditor-Guest is read-only.
+              <button
+                type="button"
+                className="text-link"
+                onClick={onSwitchRole}
+                data-testid="button-switch-operator"
+              >
+                Switch to Operator
+              </button>
+            </div>
+          ) : (
+            <>
+              <Button
+                kind="outline"
+                disabled={saving}
+                onClick={() => void onResolve('ESCALATE')}
+                testId="button-escalate"
+              >
+                <ArrowUpRight size={15} /> Escalate / Redline
+              </Button>
+              <Button
+                disabled={saving}
+                onClick={() => void onResolve('APPROVE')}
+                testId="button-approve"
+              >
+                <Check size={15} /> Approve with Record
+              </Button>
+            </>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function Metric({
+  icon,
+  label,
+  value,
+  caption,
+}: {
+  icon?: ReactNode;
+  label: string;
+  value: string;
+  caption?: string;
+}) {
+  return (
+    <div className={caption ? 'metric-card' : 'metric-tile'}>
+      {icon && <div className="metric-icon">{icon}</div>}
+      <div className="metric-value">{value}</div>
+      <div className="metric-label">{label}</div>
+      {caption && <p>{caption}</p>}
+    </div>
   );
 }
 
